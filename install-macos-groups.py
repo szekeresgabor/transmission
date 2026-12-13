@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Replace the local 4.1.5 app atomically with a verified build or a saved original."""
+"""Replace the local Mac app atomically with a verified build or a saved original."""
 import argparse
 import ctypes
 import hashlib
@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,11 +40,13 @@ def verify(app, require_ui):
     check(not app.is_symlink() and app.is_dir(), "Expected an application directory")
     command("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     info = plist(app / "Contents/Info.plist")
-    check(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleShortVersionString"] == "4.1.5"
-          and info["CFBundleVersion"] == "14718.1.599", "Unexpected application version or identifier")
+    version = info.get("CFBundleShortVersionString", "")
+    check(info.get("CFBundleIdentifier") == BUNDLE and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+          and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info.get("CFBundleVersion", "")),
+          "Unexpected application version or identifier")
     html = (app / "Contents/Resources/public_html/index.html").read_bytes()
     if require_ui or "TNUIWebSHA256" in info:
-        check(info.get("TNUIWebSHA256") == hashlib.sha256(html).hexdigest()
+        check(info.get("TNUIResourceVersion") == version and info.get("TNUIWebSHA256") == hashlib.sha256(html).hexdigest()
               and b"<title>Transmission Next UI</title>" in html, "Missing or invalid embedded Next UI")
     else:
         command("/usr/bin/codesign", "-v", '-R=anchor apple generic and certificate leaf[subject.OU] = "5DPYRBHEAR"', app)
@@ -179,9 +182,9 @@ def main():
         command("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", APP, backup / "Transmission.zip")
         command("/usr/bin/unzip", "-tq", backup / "Transmission.zip")
         switched = False
-        if active:
-            running(True)
         try:
+            if active:
+                running(True)
             check(not running(), "Another Transmission process is running")
             command("/usr/bin/ditto", PROFILE, backup / "Transmission")
             prefs = command("/usr/bin/defaults", "export", BUNDLE, "-")

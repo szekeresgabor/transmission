@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Rebuild the 4.1.5 client with the matching compiled Mac UI resources.
+# Rebuild the Mac client with the matching compiled Mac UI resources.
 set -eu
 umask 022
 root=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
@@ -9,14 +9,16 @@ donor=/Applications/Transmission.app
 out="$root/build/local-groups"
 dry=false
 install_app=false
+tests=OFF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) dry=true ;;
     --install) install_app=true ;;
+    --with-tests) tests=ON ;;
     --web-ui) shift; web=$1 ;;
     --resources) shift; donor=$1 ;;
     --output) shift; out=$1 ;;
-    *) echo "Usage: ./build-macos-groups.sh [--web-ui CHECKOUT] [--resources APP] [--output DIRECTORY] [--install] [--dry-run]" >&2; exit 1 ;;
+    *) echo "Usage: ./build-macos-groups.sh [--web-ui CHECKOUT] [--resources APP] [--output DIRECTORY] [--install] [--with-tests] [--dry-run]" >&2; exit 1 ;;
   esac
   shift
 done
@@ -35,12 +37,15 @@ donor=$(cd "$donor" && pwd -P)
 source="$donor/Contents"
 info="$source/Info.plist"
 field() { /usr/bin/plutil -extract "$1" raw -o - "$info"; }
+version=$(field CFBundleShortVersionString)
+build_id=$(field CFBundleVersion)
+source_version=$(awk -F'"' '/^set\(TR_VERSION_(MAJOR|MINOR|PATCH) "/ {v = v sep $2; sep = "."} END {print v}' "$root/CMakeLists.txt")
 test "$(field CFBundleIdentifier)" = org.m0k.transmission &&
-  test "$(field CFBundleShortVersionString)" = 4.1.5 &&
-  test "$(field CFBundleVersion)" = 14718.1.599 || fail "Expected Transmission 4.1.5 (14718.1.599)."
+  test "$version" = "$source_version" || fail "Expected Transmission $source_version resources."
 codesign --verify --deep --strict "$donor"
 if ! codesign -v -R='anchor apple generic and certificate leaf[subject.OU] = "5DPYRBHEAR"' "$donor" 2>/dev/null; then
-  test "$(field TNUIResourceVersion)" = 4.1.5 || fail "Use the signed upstream resource app or a previous local build."
+  test "$donor" = /Applications/Transmission.app && test "$(field TNUIResourceVersion)" = "$version" ||
+    fail "Use the signed upstream resource app or the installed local build."
 fi
 test -s "$source/Resources/Base.lproj/MainMenu.nib" && test -s "$source/Resources/Assets.car" || fail "Missing compiled Mac assets."
 if git -C "$root" submodule status --recursive | grep -Eq '^[-+U]'; then
@@ -68,7 +73,7 @@ cmake -S "$root" -B "$out/build" -G Ninja \
   -DENABLE_QT=OFF \
   -DENABLE_DAEMON=OFF \
   -DENABLE_UTILS=OFF \
-  -DENABLE_TESTS=OFF \
+  -DENABLE_TESTS="$tests" \
   -DENABLE_NLS=OFF \
   -DREBUILD_WEB=OFF \
   -DWITH_CRYPTO=ccrypto \
@@ -80,7 +85,20 @@ cmake -S "$root" -B "$out/build" -G Ninja \
   -DUSE_SYSTEM_NATPMP=OFF \
   -DUSE_SYSTEM_PSL=OFF \
   -DUSE_SYSTEM_UTP=OFF
+header="$out/build/libtransmission/version.h"
+test "$(awk '/^#define VERSION_STRING_INFOPLIST / {print $3}' "$header")" = "$version" &&
+  test "$(awk '/^#define BUILD_STRING_INFOPLIST / {print $3}' "$header")" = "$build_id" ||
+  fail "The signed Mac resource build does not match the compiled release."
 cmake --build "$out/build" --target transmission-mac --parallel 6
+if [ "$tests" = ON ]; then
+  cmake --build "$out/build" --target libtransmission-test --parallel 6
+  "$out/build/tests/libtransmission/libtransmission-test" --gtest_filter='RpcTest.*' --gtest_output="xml:$out/rpc-tests.xml"
+  grep -q 'name="NativeGroupsAndGuardedAdd"' "$out/rpc-tests.xml" || fail "Missing native RPC test."
+  clang++ -std=c++20 -fobjc-arc -fmodules -I"$root" -I"$root/macosx" -framework AppKit \
+    "$root/tests/macosx/GroupsRPCTest.mm" "$root/macosx/GroupsController.mm" "$root/macosx/NSMutableArrayAdditions.mm" \
+    -o "$out/NativeGroupsTests"
+  "$out/NativeGroupsTests"
+fi
 bundle="$out/Release/Transmission.app"
 test "$bundle" != "$donor" || fail "Choose an output separate from the resource app."
 stage=$(mktemp -d "$out/Release/.assemble.XXXXXXXX")
@@ -96,14 +114,14 @@ for item in "$source"/Resources/*; do
 done
 ditto "$web/dist" "$dest/Resources/public_html"
 install -m 755 "$out/build/macosx/Transmission" "$dest/MacOS/Transmission"
-plutil -replace TNUIResourceVersion -string 4.1.5 "$dest/Info.plist"
+plutil -replace TNUIResourceVersion -string "$version" "$dest/Info.plist"
 plutil -replace TNUISourceRevision -string "$(git -C "$root" rev-parse --short HEAD)" "$dest/Info.plist"
 plutil -replace TNUIWebSHA256 -string "$(shasum -a 256 "$web/dist/index.html" | cut -d' ' -f1)" "$dest/Info.plist"
 codesign --force --sign - --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 cmp "$dest/Resources/public_html/index.html" "$web/dist/index.html"
 if [ -e "$bundle" ]; then
-  test "$(plutil -extract TNUIResourceVersion raw -o - "$bundle/Contents/Info.plist")" = 4.1.5 || fail "Unmanaged output already exists."
+  test -n "$(plutil -extract TNUIResourceVersion raw -o - "$bundle/Contents/Info.plist")" || fail "Unmanaged output already exists."
   mv "$bundle" "$stage/previous.app"
 fi
 mv "$app" "$bundle"
