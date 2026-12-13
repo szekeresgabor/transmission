@@ -4,18 +4,42 @@ This branch is based on Transmission 4.1.5. It adds two optional JSON-RPC 2.0 me
 
 ## Local build
 
-Use a Mac that can run Xcode 26 or newer with the full macOS SDK and Interface Builder tools. Command Line Tools alone can compile the model check below. Start from a clean checkout with the pinned submodules.
+The local build uses Apple Command Line Tools, the macOS SDK, CMake, Ninja, Node.js and pnpm. Start with a signed Transmission 4.1.5 (14718.1.599) app and a matching Next UI checkout containing the native group support. The build reuses the compiled Mac interface resources, Sparkle framework and Quick Look components from that version. It builds the main executable and libtransmission from this branch. Changes to XIB files, image assets or Quick Look itself require the full [upstream Xcode build](Building-Transmission.md).
 
 ```sh
 git clone --branch codex/native-macos-groups --recurse-submodules https://github.com/szekeresgabor/transmission.git
 cd transmission
-./build-macos-groups.sh --dry-run
-./build-macos-groups.sh
+# Optional when CMake and Ninja are unavailable on PATH
+python3 -m pip install --target build/local-tools --only-binary=:all: cmake==4.5.1 ninja==1.13.2
+./build-macos-groups.sh --web-ui ../transmission-next-ui --dry-run
+./build-macos-groups.sh --web-ui ../transmission-next-ui
 ```
 
-The helper targets the Xcode project and requests local ad-hoc signing. It checks for the executable and bundled stock UI, then verifies the signature. It stops on build or signing errors. The expected output is `build/local-groups/Release/Transmission.app`. If Xcode requires a signing team, review the target signing settings in Xcode. See the [upstream build notes](Building-Transmission.md). The full app build and signing still need verification on a Mac with Xcode.
+The builder defaults to a sibling web checkout. Pass --resources with the path of a matching app if needed. The default resource source is /Applications/Transmission.app. The builder checks the app signature and version, builds Next UI and places it directly in Contents/Resources/public_html before local ad-hoc signing. The result is build/local-groups/Release/Transmission.app. This build has a local identity and may prompt again for macOS permissions. The fork declines Sparkle checks. Review upstream fixes and rebuild manually.
 
-**Test in a separate macOS user account first.** The app intentionally uses the original bundle identifier and preferences. Two copies in one account share settings, transfers and download paths. Never run both on one profile. Use disposable downloads and a different RPC port for testing. Keep a backup of the regular account's Transmission preferences and Application Support folder with the app closed before any switch. The fork declines Sparkle checks to avoid replacing the extension. Review security fixes upstream and rebuild manually.
+## Install and restore
+
+Run as the regular user who owns the profile. Check the build first. Installation replaces the app at /Applications/Transmission.app. It closes the running app normally, backs up the app, preferences and transfer profile, then swaps bundles on the same volume. Running transfers pause briefly. The installer refuses unmanaged web overrides and unexpected copies. Remove any managed external override with the web checkout's uninstall.sh first. Never run multiple copies on the same profile.
+
+```sh
+# Build and install in one step
+./build-macos-groups.sh --web-ui ../transmission-next-ui --install
+
+# Alternatively install an already built app
+/usr/bin/python3 install-macos-groups.py --dry-run
+/usr/bin/python3 install-macos-groups.py
+```
+
+The installer reopens a previously running app, or accepts --launch when stopped. With accessible Remote Access it compares the served HTML, native assignments and transfer hashes against saved history. An authentication challenge requires manual verification in an authorized browser. A failed launch or failed data comparison triggers a rollback of the application bundle. The profile backup remains separate.
+
+Each backup is a private directory under `~/Library/Application Support/Transmission Next UI/native-backups/`. It contains Transmission.zip, preferences.plist and the Transmission profile folder. Keep these private. Use the directory printed during installation to restore the previous application while preserving current data.
+
+```sh
+/usr/bin/python3 install-macos-groups.py --restore "/path/to/backup" --dry-run
+/usr/bin/python3 install-macos-groups.py --restore "/path/to/backup"
+```
+
+The original application serves its bundled default web UI again. Restoring settings or transfer history separately would overwrite subsequent changes and is outside the automatic restore operation.
 
 ## RPC contract
 
@@ -51,4 +75,4 @@ clang++ -std=c++20 -fobjc-arc -fmodules -I. -Imacosx -framework AppKit tests/mac
 build/check/NativeGroupsTests
 ```
 
-The AppKit test uses a unique preference suite and test transfers. The C++ tests use the test session and a substitute callback. For end-to-end testing, use the separate account, install the matching web client, add a paused test torrent, compare both editors, test a duplicate, reorder rules, and verify manual choices after restarting. Test file moves only with disposable data.
+The AppKit test uses a unique preference suite and test transfers. The C++ tests use the test session and a substitute callback. For end-to-end testing, use a separate profile with the bundled web client, add a paused test torrent, compare both editors, test a duplicate, reorder rules, and verify manual choices after restarting. Test file moves only with disposable data.

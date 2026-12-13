@@ -3,8 +3,13 @@ if(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS MACOS_SUPPORT_MINIMUM)
     message(FATAL_ERROR "Targeting macOS versions before ${MACOS_SUPPORT_MINIMUM} is not supported for the macOS project, please adjust CMAKE_OSX_DEPLOYMENT_TARGET (${CMAKE_OSX_DEPLOYMENT_TARGET})")
 endif()
 
-find_program(ACTOOL_EXECUTABLE actool REQUIRED)
-find_program(CODESIGN_EXECUTABLE codesign REQUIRED)
+option(TR_MAC_BINARY_ONLY "Build the Mac executable for use with matching precompiled UI resources" OFF)
+if(TR_MAC_BINARY_ONLY)
+    target_compile_definitions(${TR_NAME} PRIVATE BUILD_MAC_CLIENT)
+else()
+    find_program(ACTOOL_EXECUTABLE actool REQUIRED)
+    find_program(CODESIGN_EXECUTABLE codesign REQUIRED)
+endif()
 
 set(MAC_BUNDLE_NAME Transmission)
 
@@ -28,11 +33,14 @@ add_link_options(
     # equivalent of XCODE_ATTRIBUTE_DEAD_CODE_STRIPPING YES for this directory
     $<$<LINK_LANGUAGE:C,CXX>:-dead_strip>)
 
-add_subdirectory(QuickLookExtension)
-add_subdirectory(QuickLookPlugin)
 add_subdirectory(VDKQueue)
-
-add_executable(${TR_NAME}-mac MACOSX_BUNDLE)
+if(TR_MAC_BINARY_ONLY)
+    add_executable(${TR_NAME}-mac)
+else()
+    add_subdirectory(QuickLookExtension)
+    add_subdirectory(QuickLookPlugin)
+    add_executable(${TR_NAME}-mac MACOSX_BUNDLE)
+endif()
 
 target_sources(${TR_NAME}-mac
     PRIVATE
@@ -197,6 +205,7 @@ target_sources(${TR_NAME}-mac
         WebSeedTableView.h
         WebSeedTableView.mm)
 
+if(NOT TR_MAC_BINARY_ONLY)
 set(XIB_FILES
     AboutWindow.xib
     BlocklistStatusWindow.xib
@@ -397,6 +406,8 @@ tr_target_xib_files(${TR_NAME}-mac
     ${XIB_FILES}
     ${BASE_XIB_FILES})
 
+endif()
+
 find_library(SPARKLE_FRAMEWORK Sparkle
     PATHS ${CMAKE_CURRENT_SOURCE_DIR}
     NO_DEFAULT_PATHS)
@@ -414,6 +425,14 @@ target_link_libraries(${TR_NAME}-mac
         "-framework Security"
         "-weak_framework Sparkle"
         "-weak_framework UserNotifications")
+
+if(TR_MAC_BINARY_ONLY)
+    set_target_properties(${TR_NAME}-mac PROPERTIES
+        BUILD_WITH_INSTALL_RPATH YES
+        INSTALL_RPATH "@executable_path/../Frameworks"
+        OUTPUT_NAME Transmission)
+    return()
+endif()
 
 if(NOT CMAKE_GENERATOR STREQUAL Xcode)
     add_custom_command(
