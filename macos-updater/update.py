@@ -128,6 +128,9 @@ class Project:
         require(git(self.path, "branch", "--show-current") == self.branch,
                 f"Expected {self.path} on {self.branch}")
         require(git(self.path, "rev-parse", "HEAD") == expected, f"{self.path} changed during update")
+        metadata = Path(git(self.path, "rev-parse", "--absolute-git-dir"))
+        for state in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_LOG"):
+            require(not (metadata / state).exists(), f"Finish the Git operation in {self.path} before updating.")
         require(not git(self.path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"),
                 f"Commit or stash local edits in {self.path} first.")
 
@@ -180,10 +183,10 @@ class Project:
                               stdout=subprocess.PIPE, text=True)
         if proc.returncode:
             conflicts = git(self.stage, "diff", "--name-only", "--diff-filter=U").splitlines()
+            require(conflicts and (self.stage / ".git/MERGE_HEAD").exists(), "Git merge failed: " + proc.stdout.strip())
             if self.upstream == WEB_UPSTREAM:
                 conflicts = [f for f in conflicts if not version_only_conflict(self.stage, f, tag)]
             require(not conflicts, f"{self.upstream} {tag} needs a manual merge: " + ", ".join(conflicts))
-            require((self.stage / ".git/MERGE_HEAD").exists(), "Git merge failed")
         if self.upstream == WEB_UPSTREAM:
             require(not git(self.stage, "ls-files", ".github/workflows", "docker-compose.yml"),
                     "Review reintroduced deployment files before merging")
@@ -207,6 +210,7 @@ class Project:
         self.clean(self.candidate)
         git(self.path, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
             "push", "origin", self.candidate + ":refs/heads/" + self.branch)
+
 
 def asset_for(release):
     version(release["tag_name"])
@@ -247,6 +251,8 @@ def resources(directory, release):
 
 
 def verify_candidate(directory, native, web):
+    for tool in ("node", "pnpm", "cmake", "ninja"):
+        require(shutil.which(tool), f"Missing {tool}. See docs/Mac-Groups-RPC.md for build requirements.")
     print("Installing locked dependencies and running web tests…", flush=True)
     run(web.stage, "pnpm", "install", "--frozen-lockfile", "--ignore-scripts", capture=False)
     for task in ("lint", "typecheck", "test", "test:installer"):
@@ -260,7 +266,8 @@ def verify_candidate(directory, native, web):
     bundle = output / "Release/Transmission.app"
     info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
     require(info["TNUIResourceVersion"] == native.release["tag_name"].lstrip("v"), "Unexpected candidate release")
-    require(native.candidate.startswith(info["TNUISourceRevision"]), "Unexpected source revision")
+    require(info["TNUISourceRevision"] == git(native.stage, "rev-parse", "--short", "HEAD"),
+            "Unexpected source revision")
     html = (web.stage / "dist/index.html").read_bytes()
     require(html == (bundle / "Contents/Resources/public_html/index.html").read_bytes(), "Embedded frontend mismatch")
     if os.getenv("TNUI_TEST_MOBILE") == "1":
@@ -339,7 +346,7 @@ def update(native, web, args):
             promote(projects, install)
             print("Local update installed and verified.", flush=True)
     if args.push:
-        print("Publishing the verified branches without force. A push failure leaves the local update intact.")
+        print("Publishing both branches without force. A push failure leaves the local update intact.", flush=True)
         for p in projects:
             p.push()
 

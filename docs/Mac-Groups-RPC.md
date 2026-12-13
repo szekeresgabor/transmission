@@ -2,6 +2,33 @@
 
 This branch is based on Transmission 4.1.5. It adds two optional JSON-RPC 2.0 methods to the existing remote access server. Only the Mac app registers the handler. No additional port, credential store or background process is required. Every authorized RPC user can see and edit group names, colors, paths, rules and assignments. Restrict Remote Access to trusted clients.
 
+## Update both forks
+
+Run the following command as the regular Mac user to update the two local branches, install the app with Next UI embedded and publish to both personal forks.
+
+```sh
+./update-transmission.sh --push
+```
+
+Use a complete Git history and clean working copies. Keep this checkout on `codex/native-macos-groups` and the sibling [transmission-next-ui](https://github.com/szekeresgabor/transmission-next-ui/tree/codex/native-groups-mobile) on `codex/native-groups-mobile`. The command locates the web branch even in a linked worktree. Pass `--web-ui /path/to/checkout` to select it explicitly. Both checkouts contain a launcher. The implementation lives in this repository.
+
+Install the build tools below, use Node.js 24+ with pnpm 11, configure a Git commit identity and authenticate GitHub CLI with `gh auth login`. Start with Transmission installed in `/Applications`. Remove any web override before installing an integrated build.
+
+| Command | Behavior |
+| --- | --- |
+| `./update-transmission.sh --check` | Report the latest stable versions, show release links and try pending merges in temporary clones. |
+| `./update-transmission.sh --dry-run` | Also build and test both forks, even if current. Leave the app, branches and remotes alone. |
+| `./update-transmission.sh` | Apply tested updates locally. Skip installation and restart if both releases are already included. |
+| `./update-transmission.sh --rebuild` | Build, test and install even when the upstream releases are unchanged. |
+
+Add `--push` to a local update or rebuild to publish both branches to their respective `szekeresgabor` origins. This includes outstanding local commits even on a run with no new release. Each push is separate and uses normal Git fast-forward checks. If one fails, the local update and any successful push remain in place. Resolve the reported error and rerun with `--push`.
+
+The updater checks the latest stable GitHub release of each original project, pins the commit behind its tag and checks the previous release history. It rejects downgrades and moved recorded tags. It merges into temporary copies of the personal branches. For the initial web version bump it can reconcile just the version lines in `package.json` and `src/lib/config.ts`. Unresolved conflicts stop the update and list the affected files. Resolve such conflicts in a reviewed merge of the indicated upstream tag, commit the result, then run `./update-transmission.sh --rebuild` to verify and install it.
+
+The trial build runs web lint, type checks, unit and installer tests, native RPC and Mac group tests, signature checks and a comparison of the embedded web entry point. Set `TNUI_TEST_MOBILE=1` for the optional browser smoke test with its Playwright prerequisites. A newer native release requires an official matching Mac image with a GitHub SHA-256 digest and a valid Transmission developer signature. Changes to upstream build requirements, assets or APIs may require manual adaptation.
+
+After verification each changed checkout gets a local backup ref under `refs/tnui/backups/` and advances to the tested merge commit. The installer below handles app and profile backups. On failure the updater attempts to return clean branches to their original commits. Concurrent changes stop that rollback for the affected checkout. Inspect the printed commit and backup ref before resuming. Run the updater tests offline with `/usr/bin/python3 -B macos-updater/test_update.py -v`.
+
 ## Local build
 
 The local build uses Apple Command Line Tools, the macOS SDK, CMake, Ninja, Node.js and pnpm. Start with a signed Transmission 4.1.5 (14718.1.599) app and a matching Next UI checkout containing the native group support. The build reuses the compiled Mac interface resources, Sparkle framework and Quick Look components from that version. It builds the main executable and libtransmission from this branch. Changes to XIB files, image assets or Quick Look itself require the full [upstream Xcode build](Building-Transmission.md).
@@ -15,7 +42,7 @@ python3 -m pip install --target build/local-tools --only-binary=:all: cmake==4.5
 ./build-macos-groups.sh --web-ui ../transmission-next-ui
 ```
 
-The builder defaults to a sibling web checkout. Pass --resources with the path of a matching app if needed. The default resource source is /Applications/Transmission.app. The builder checks the app signature and version, builds Next UI and places it directly in Contents/Resources/public_html before local ad-hoc signing. The result is build/local-groups/Release/Transmission.app. This build has a local identity and may prompt again for macOS permissions. The fork declines Sparkle checks. Review upstream fixes and rebuild manually.
+The builder defaults to a sibling web checkout. Pass --resources with the path of a matching app if needed. The default resource source is /Applications/Transmission.app. The builder checks the app signature and version, builds Next UI and places it directly in Contents/Resources/public_html before local ad-hoc signing. The result is build/local-groups/Release/Transmission.app. This build has a local identity and may prompt again for macOS permissions. The fork declines Sparkle checks. Use the coordinated updater above for upstream fixes.
 
 ## Install and restore
 
@@ -39,7 +66,7 @@ Each backup is a private directory under `~/Library/Application Support/Transmis
 /usr/bin/python3 install-macos-groups.py --restore "/path/to/backup"
 ```
 
-The original application serves its bundled default web UI again. Restoring settings or transfer history separately would overwrite subsequent changes and is outside the automatic restore operation.
+The restored application serves its own bundled web UI again. Restoring settings or transfer history separately would overwrite subsequent changes and is outside the automatic restore operation.
 
 ## RPC contract
 
