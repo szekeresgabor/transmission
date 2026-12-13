@@ -8,9 +8,13 @@
 
 @interface GroupsController : NSObject
 
+- (instancetype)initWithDefaults:(NSUserDefaults*)defaults;
+
 @property(nonatomic, class, readonly) GroupsController* groups;
 
 @property(nonatomic, readonly) NSInteger numberOfGroups;
+// Volatile revision, invalidated on every local or remote groups change.
+@property(nonatomic, readonly, copy) NSString* groupsRevision;
 
 - (NSInteger)rowValueForIndex:(NSInteger)index;
 - (NSInteger)indexForRow:(NSInteger)row;
@@ -28,6 +32,9 @@
 
 - (NSString*)customDownloadLocationForIndex:(NSInteger)index;
 - (void)setCustomDownloadLocation:(NSString*)location forIndex:(NSInteger)index;
+
+- (NSDictionary*)ruleSchemaForIndex:(NSInteger)index;
++ (NSPredicate*)validatedRule:(NSDictionary*)schema;
 
 - (BOOL)usesAutoAssignRulesForIndex:(NSInteger)index;
 - (void)setUsesAutoAssignRules:(BOOL)useAutoAssignRules forIndex:(NSInteger)index;

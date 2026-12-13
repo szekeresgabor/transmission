@@ -1937,6 +1937,11 @@ void tr_sessionSetRPCCallback(tr_session* session, tr_rpc_func func, void* user_
     session->rpc_func_user_data_ = user_data;
 }
 
+void tr_sessionSetGroupHandler(tr_session* session, tr_group_handler handler)
+{
+    session->run_in_session_thread([session, handler = std::move(handler)]() { session->group_handler = handler; });
+}
+
 void tr_sessionSetRPCWhitelist(tr_session* session, char const* whitelist)
 {
     TR_ASSERT(session != nullptr);

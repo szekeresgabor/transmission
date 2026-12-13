@@ -200,6 +200,7 @@ struct tr_rpc_idle_data
     tr_session* session = nullptr;
     tr_variant::Map args_out;
     tr_rpc_response_func callback;
+    std::string group_selection;
 
     // TODO: api-compat
     bool is_jsonrpc;
@@ -1656,7 +1657,51 @@ void blocklistUpdate(tr_session* session, tr_variant::Map const& /*args_in*/, st
 
 // ---
 
-void add_torrent_impl(struct tr_rpc_idle_data* data, tr_ctor& ctor)
+// Always finish on the session thread, including replies from AppKit.
+void request_groups(
+    tr_rpc_idle_data* data,
+    tr_group_request operation,
+    std::string input,
+    tr_torrent_id_t id = 0,
+    std::function<void()> resume = {})
+{
+    auto* const session = data->session;
+    session->group_handler(
+        operation,
+        std::move(input),
+        id,
+        [data, session, resume = std::move(resume)](std::string json, std::string error)
+        {
+            session->run_in_session_thread(
+                [data, resume, json = std::move(json), error = std::move(error)]()
+                {
+                    if (!error.empty())
+                    {
+                        tr_rpc_idle_done(data, JsonRpc::Error::INVALID_PARAMS, error);
+                        return;
+                    }
+                    if (resume)
+                    {
+                        resume();
+                        return;
+                    }
+                    if (!json.empty())
+                    {
+                        auto result = tr_variant_serde::json().parse(json);
+                        auto* map = result ? result->get_if<tr_variant::Map>() : nullptr;
+                        if (map == nullptr)
+                        {
+                            tr_rpc_idle_done(data, JsonRpc::Error::INTERNAL_ERROR, "Bad native groups response"sv);
+                            return;
+                        }
+                        data->args_out = std::move(*map);
+                    }
+                    tr_rpc_idle_done(data, JsonRpc::Error::SUCCESS, {});
+                });
+        });
+}
+
+void create_torrent(tr_rpc_idle_data* data, tr_ctor& ctor)
 {
     using namespace JsonRpc;
 
@@ -1683,11 +1728,37 @@ void add_torrent_impl(struct tr_rpc_idle_data* data, tr_ctor& ctor)
         return;
     }
 
-    data->session->rpcNotify(TR_RPC_TORRENT_ADDED, tor);
     data->args_out.try_emplace(
         TR_KEY_torrent_added,
         make_torrent_info(tor, TrFormat::Object, std::data(Fields), std::size(Fields)));
+    if (!data->group_selection.empty())
+    {
+        // This replaces the ordinary automatic-group callback for this add only.
+        request_groups(data, tr_group_request::FinishAdd, std::move(data->group_selection), tr_torrentId(tor));
+        return;
+    }
+    data->session->rpcNotify(TR_RPC_TORRENT_ADDED, tor);
     tr_rpc_idle_done(data, Error::SUCCESS, {});
+}
+
+void add_torrent_impl(tr_rpc_idle_data* data, tr_ctor& ctor)
+{
+    if (data->group_selection.empty())
+    {
+        create_torrent(data, ctor);
+        return;
+    }
+
+    // Validate after any URL fetch. Keep new transfers stopped until their
+    // native wrapper, manual group and final destination have all been set.
+    ctor.set_paused(TR_FORCE, true);
+    auto pending = std::make_shared<tr_ctor>(std::move(ctor));
+    request_groups(
+        data,
+        tr_group_request::ValidateAdd,
+        data->group_selection,
+        0,
+        [data, pending]() { create_torrent(data, *pending); });
 }
 
 struct add_torrent_idle_data
@@ -2904,6 +2975,45 @@ void tr_rpc_request_exec_impl(tr_session* session, tr_variant& request, tr_rpc_r
     }
 
     auto const is_notification = is_jsonrpc && !data->id.has_value();
+
+    if (is_jsonrpc && session->group_handler && (method_name == "macos_groups"sv || method_name == "macos_torrent_add"sv))
+    {
+        if (is_notification || is_batch)
+        {
+            tr_rpc_idle_done(data, Error::INVALID_REQUEST, "Native groups require a single request with an id"sv);
+            return;
+        }
+        if (method_name == "macos_groups"sv)
+        {
+            auto const args = map->find(TR_KEY_params);
+            if (args == std::end(*map))
+            {
+                tr_rpc_idle_done(data, Error::INVALID_PARAMS, "Missing group operation"sv);
+                return;
+            }
+            request_groups(data, tr_group_request::Manage, tr_variant_serde::json().compact().to_string(args->second));
+            return;
+        }
+
+        auto const revision_key = tr_quark_new("revision"sv);
+        auto const group = params->value_if<int64_t>(TR_KEY_group);
+        auto const revision = params->value_if<std::string_view>(revision_key);
+        auto const directory = params->value_if<std::string_view>(TR_KEY_download_dir);
+        auto const paused = params->value_if<bool>(TR_KEY_paused);
+        if (!group || !revision || !directory || !paused || std::empty(*directory) || *group < -1)
+        {
+            tr_rpc_idle_done(data, Error::INVALID_PARAMS, "Expected group, revision, absolute download_dir and paused"sv);
+            return;
+        }
+        auto selection = tr_variant::Map{};
+        selection.try_emplace(TR_KEY_group, *group);
+        selection.try_emplace(revision_key, *revision);
+        selection.try_emplace(TR_KEY_download_dir, *directory);
+        selection.try_emplace(TR_KEY_paused, *paused);
+        data->group_selection = tr_variant_serde::json().compact().to_string(tr_variant{ std::move(selection) });
+        torrentAdd(session, *params, data);
+        return;
+    }
 
     if (auto const handler = async_handlers.find(method_key); handler != std::end(async_handlers))
     {

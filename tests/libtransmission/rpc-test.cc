@@ -52,6 +52,75 @@ namespace
 }
 } // namespace
 
+TEST_F(RpcTest, NativeGroupsRequireRegisteredHandler)
+{
+    auto const response = makeRequest(
+        session_,
+        R"({"jsonrpc":"2.0","id":1,"method":"macos_groups","params":{"action":"get"}})");
+    EXPECT_NE(response.find("-32601"), std::string::npos);
+}
+
+TEST_F(RpcTest, NativeGroupsAndGuardedAdd)
+{
+    auto finished = 0;
+    tr_sessionSetGroupHandler(
+        session_,
+        [&finished](tr_group_request operation, std::string input, tr_torrent_id_t id, tr_group_reply reply)
+        {
+            if (operation == tr_group_request::Manage)
+            {
+                EXPECT_NE(input.find("get"), std::string::npos);
+                reply(R"({"revision":"current","groups":[{"id":0,"directory":null}],"assignments":[]})", {});
+                return;
+            }
+            if (input.find("stale") != std::string::npos)
+            {
+                reply({}, "Group changed");
+                return;
+            }
+            if (operation == tr_group_request::FinishAdd)
+            {
+                EXPECT_GT(id, 0);
+                ++finished;
+            }
+            reply({}, {});
+        });
+    auto const call = [this](std::string const& json)
+    {
+        auto result = std::promise<std::string>{};
+        auto future = result.get_future();
+        session_->run_in_session_thread(
+            [&]()
+            {
+                tr_rpc_request_exec(
+                    session_,
+                    std::string_view{ json },
+                    [&result](tr_session*, tr_variant&& response)
+                    { result.set_value(tr_variant_serde::json().compact().to_string(response)); });
+            });
+        return future.get();
+    };
+    auto const groups = call(R"({"jsonrpc":"2.0","id":1,"method":"macos_groups","params":{"action":"get"}})");
+    EXPECT_NE(groups.find("current"), std::string::npos);
+    EXPECT_NE(groups.find("directory"), std::string::npos);
+    auto const add = [this, &call](std::string const& revision)
+    {
+        auto const
+            request = std::
+                          string{ R"({"jsonrpc":"2.0","id":2,"method":"macos_torrent_add","params":{"group":0,"revision":")" } +
+            revision + R"(","paused":true,"download_dir":")" + sandboxDir() +
+            R"(","filename":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}})";
+        return call(request);
+    };
+    EXPECT_NE(add("stale").find("Group changed"), std::string::npos);
+    EXPECT_EQ(finished, 0);
+    EXPECT_NE(add("current").find("torrent_added"), std::string::npos);
+    EXPECT_EQ(finished, 1);
+    EXPECT_NE(add("current").find("torrent_duplicate"), std::string::npos);
+    EXPECT_EQ(finished, 1);
+    tr_sessionSetGroupHandler(session_, {});
+}
+
 TEST_F(RpcTest, EmptyRequest)
 {
     static auto constexpr Request = ""sv;

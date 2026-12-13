@@ -40,6 +40,10 @@ typedef NS_ENUM(NSInteger, SegmentTag) {
 - (void)awakeFromNib
 {
     [super awakeFromNib];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(checkGroupsEditor:) name:@"CheckGroupsEditor"
+                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reloadRemoteGroups:) name:@"GroupsChangedByRPC"
+                                             object:nil];
     [self.fTableView registerForDraggedTypes:@[ kGroupTableViewDataType ]];
 
     [self.fSelectedColorView addObserver:self forKeyPath:@"color" options:0 context:NULL];
@@ -49,6 +53,22 @@ typedef NS_ENUM(NSInteger, SegmentTag) {
         self.fSelectedColorView.colorWellStyle = NSColorWellStyleMinimal;
     }
 
+    [self updateSelectedGroup];
+}
+
+- (void)checkGroupsEditor:(NSNotification*)notification
+{
+    if (self.fTableView.window.attachedSheet || self.fSelectedColorNameField.currentEditor || self.fSelectedColorView.active)
+    {
+        NSMutableDictionary* state = notification.object;
+        state[@"busy"] = @YES;
+    }
+}
+
+- (void)reloadRemoteGroups:(NSNotification*)notification
+{
+    [self.fTableView deselectAll:nil];
+    [self.fTableView reloadData];
     [self updateSelectedGroup];
 }
 

@@ -1089,6 +1089,8 @@ public:
 
     /*module_visible*/
 
+    tr_group_handler group_handler;
+
     auto rpcNotify(tr_rpc_callback_type type, tr_torrent* tor = nullptr)
     {
         if (rpc_func_ != nullptr)

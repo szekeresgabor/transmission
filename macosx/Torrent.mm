@@ -177,6 +177,14 @@ static bool trashDataFile(char const* filename, void* /*user_data*/, tr_error* e
 {
     //restore GroupValue
     torrent.groupValue = [history[@"GroupValue"] intValue];
+    if ([history[@"ManualGroup"] boolValue])
+    {
+        torrent.fGroupValueDetermination = TorrentDeterminationUserSpecified;
+    }
+    if ([history[@"ManualDestination"] boolValue])
+    {
+        torrent.fDownloadFolderDetermination = TorrentDeterminationUserSpecified;
+    }
 
     //start transfer
     NSNumber* active;
@@ -199,6 +207,8 @@ static bool trashDataFile(char const* filename, void* /*user_data*/, tr_error* e
         @"Active" : @(self.active),
         @"WaitToStart" : @(self.waitingToStart),
         @"GroupValue" : @(self.groupValue),
+        @"ManualGroup" : @(self.fGroupValueDetermination == TorrentDeterminationUserSpecified),
+        @"ManualDestination" : @(self.fDownloadFolderDetermination == TorrentDeterminationUserSpecified),
         @"RemoveWhenFinishSeeding" : @(_removeWhenFinishSeeding)
     };
 }
@@ -2184,10 +2194,8 @@ static NSArray<NSDictionary*>* peerDicts(std::vector<tr_peer_stat> const& peers,
 
     [self createFileList];
 
-    /* If the torrent is in no group, or the group was automatically determined based on criteria evaluated
-     * before we had metadata for this torrent, redetermine the group
-     */
-    if ((self.fGroupValueDetermination == TorrentDeterminationAutomatic) || (self.groupValue == -1))
+    // Evaluate again after metadata arrives, preserving an explicit choice of no group.
+    if (self.fGroupValueDetermination == TorrentDeterminationAutomatic)
     {
         [self setGroupValue:[GroupsController.groups groupIndexForTorrent:self] determinationType:TorrentDeterminationAutomatic];
     }

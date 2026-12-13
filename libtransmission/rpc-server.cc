@@ -208,7 +208,7 @@ void send_simple_response(struct evhttp_request* req, int code, char const* text
 [[nodiscard]] constexpr char const* mimetype_guess(std::string_view path)
 {
     // these are the ones we need for serving the web client's files...
-    auto constexpr Types = std::array<std::pair<std::string_view, char const*>, 7>{ {
+    auto constexpr Types = std::array<std::pair<std::string_view, char const*>, 9>{ {
         { ".css"sv, "text/css" },
         { ".gif"sv, "image/gif" },
         { ".html"sv, "text/html" },
@@ -216,6 +216,8 @@ void send_simple_response(struct evhttp_request* req, int code, char const* text
         { ".js"sv, "application/javascript" },
         { ".png"sv, "image/png" },
         { ".svg"sv, "image/svg+xml" },
+        { ".webmanifest"sv, "application/manifest+json" },
+        { ".woff2"sv, "font/woff2" },
     } };
 
     for (auto const& [suffix, mime_type] : Types)
@@ -297,7 +299,14 @@ void serve_file(struct evhttp_request* req, tr_rpc_server const* server, std::st
 
     auto const now = tr_time();
     add_time_header(output_headers, "Date", now);
-    add_time_header(output_headers, "Expires", now + (24 * 60 * 60));
+    if (tr_strv_ends_with(filename, ".html"sv) || tr_strv_ends_with(filename, ".webmanifest"sv))
+    {
+        evhttp_add_header(output_headers, "Cache-Control", "no-cache");
+    }
+    else
+    {
+        add_time_header(output_headers, "Expires", now + (24 * 60 * 60));
+    }
     evhttp_add_header(output_headers, "Content-Type", mimetype_guess(filename));
 
     auto* const response = make_response(req, server, std::string_view{ std::data(content), std::size(content) });

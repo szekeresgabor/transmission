@@ -155,6 +155,10 @@ static NSPredicate* autoGroupPredicateFromSafeSchema(NSDictionary* schema, NSUIn
     (*remainingNodeBudget)--;
 
     NSString* type = schema[@"Type"];
+    if (![type isKindOfClass:NSString.class])
+    {
+        return nil;
+    }
     if ([type isEqualToString:@"Compound"])
     {
         NSNumber* compoundTypeNumber = schema[@"Compound"];
@@ -224,6 +228,8 @@ static NSPredicate* autoGroupPredicateFromSafeSchema(NSDictionary* schema, NSUIn
 
 @interface GroupsController ()
 
+@property(nonatomic, readonly) NSUserDefaults* defaults;
+
 @property(nonatomic, readonly) NSMutableArray<NSMutableDictionary*>* fGroups;
 
 - (NSMutableArray<NSMutableDictionary*>*)decodedGroupsFromArchivedData:(NSData*)data
@@ -247,10 +253,17 @@ GroupsController* fGroupsInstance = nil;
 
 - (instancetype)init
 {
+    return [self initWithDefaults:NSUserDefaults.standardUserDefaults];
+}
+
+- (instancetype)initWithDefaults:(NSUserDefaults*)defaults
+{
     if ((self = [super init]))
     {
+        _defaults = defaults;
+        _groupsRevision = NSUUID.UUID.UUIDString;
         NSData* data;
-        if ((data = [NSUserDefaults.standardUserDefaults dataForKey:@"GroupDicts"]))
+        if ((data = [self.defaults dataForKey:@"GroupDicts"]))
         {
             BOOL migratedLegacyRule = NO;
             _fGroups = [self decodedGroupsFromArchivedData:data migratedLegacyRule:&migratedLegacyRule];
@@ -260,11 +273,11 @@ GroupsController* fGroupsInstance = nil;
                 [self saveGroups];
             }
         }
-        else if ([NSUserDefaults.standardUserDefaults objectForKey:@"Groups"])
+        else if ([self.defaults objectForKey:@"Groups"])
         {
             //ancient pre-GroupDicts key; used to migrate via unrestricted NSUnarchiver, an even bigger deserialization
             //hole than GHSA-v7mp-fpv3-jf5r, so it's discarded rather than read
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"Groups"];
+            [self.defaults removeObjectForKey:@"Groups"];
         }
         if (_fGroups == nil)
         {
@@ -357,7 +370,7 @@ GroupsController* fGroupsInstance = nil;
 
     dict[@"Color"] = color;
 
-    [GroupsController.groups saveGroups];
+    [self saveGroups];
     [NSNotificationCenter.defaultCenter postNotificationName:@"UpdateGroups" object:self];
 }
 
@@ -378,7 +391,7 @@ GroupsController* fGroupsInstance = nil;
 
     dict[@"UsesCustomDownloadLocation"] = @(useCustomLocation);
 
-    [GroupsController.groups saveGroups];
+    [self saveGroups];
 }
 
 - (NSString*)customDownloadLocationForIndex:(NSInteger)index
@@ -392,7 +405,19 @@ GroupsController* fGroupsInstance = nil;
     NSMutableDictionary* dict = self.fGroups[[self rowValueForIndex:index]];
     dict[@"CustomDownloadLocation"] = location;
 
-    [GroupsController.groups saveGroups];
+    [self saveGroups];
+}
+
+- (NSDictionary*)ruleSchemaForIndex:(NSInteger)index
+{
+    NSUInteger budget = kAutoGroupRuleMaxTotalNodes;
+    return safeSchemaFromAutoGroupPredicate([self autoAssignRulesForIndex:index], 0, &budget);
+}
+
++ (NSPredicate*)validatedRule:(NSDictionary*)schema
+{
+    NSUInteger budget = kAutoGroupRuleMaxTotalNodes;
+    return autoGroupPredicateFromSafeSchema(schema, 0, &budget);
 }
 
 - (BOOL)usesAutoAssignRulesForIndex:(NSInteger)index
@@ -413,7 +438,7 @@ GroupsController* fGroupsInstance = nil;
 
     dict[@"UsesAutoGroupRules"] = @(useAutoAssignRules);
 
-    [GroupsController.groups saveGroups];
+    [self saveGroups];
 }
 
 - (NSPredicate*)autoAssignRulesForIndex:(NSInteger)index
@@ -442,7 +467,7 @@ GroupsController* fGroupsInstance = nil;
             predicate);
 
         dict[@"AutoGroupRules"] = predicate;
-        [GroupsController.groups saveGroups];
+        [self saveGroups];
     }
     else
     {
@@ -484,9 +509,9 @@ GroupsController* fGroupsInstance = nil;
     [NSNotificationCenter.defaultCenter postNotificationName:@"GroupValueRemoved" object:self
                                                     userInfo:@{ @"Index" : @(index) }];
 
-    if (index == [NSUserDefaults.standardUserDefaults integerForKey:@"FilterGroup"])
+    if (index == [self.defaults integerForKey:@"FilterGroup"])
     {
-        [NSUserDefaults.standardUserDefaults setInteger:-2 forKey:@"FilterGroup"];
+        [self.defaults setInteger:-2 forKey:@"FilterGroup"];
     }
 
     [NSNotificationCenter.defaultCenter postNotificationName:@"UpdateGroups" object:self];
@@ -638,6 +663,7 @@ GroupsController* fGroupsInstance = nil;
 
 - (void)saveGroups
 {
+    _groupsRevision = NSUUID.UUID.UUIDString;
     //don't archive the icon, and never archive a live NSPredicate - only its safe schema representation
     NSMutableArray* groups = [NSMutableArray arrayWithCapacity:self.fGroups.count];
     for (NSDictionary* dict in self.fGroups)
@@ -660,9 +686,8 @@ GroupsController* fGroupsInstance = nil;
         [groups addObject:tempDict];
     }
 
-    [NSUserDefaults.standardUserDefaults setObject:[NSKeyedArchiver archivedDataWithRootObject:groups requiringSecureCoding:YES
-                                                                                         error:nil]
-                                            forKey:@"GroupDicts"];
+    [self.defaults setObject:[NSKeyedArchiver archivedDataWithRootObject:groups requiringSecureCoding:YES error:nil]
+                      forKey:@"GroupDicts"];
 }
 
 - (NSImage*)imageForGroupNone

@@ -183,7 +183,7 @@ typedef NS_ENUM(NSUInteger, AddType) { //
 - (IBAction)linkDonate:(id)sender;
 
 - (void)rpcCallback:(tr_rpc_callback_type)type forTorrentStruct:(struct tr_torrent*)torrentStruct;
-- (void)rpcAddTorrentStruct:(struct tr_torrent*)torrentStruct;
+- (void)rpcAddTorrentStruct:(struct tr_torrent*)torrentStruct manualGroup:(NSNumber*)manualGroup;
 - (void)rpcRemoveTorrent:(Torrent*)torrent deleteData:(BOOL)deleteData;
 - (void)rpcStartedStoppedTorrent:(Torrent*)torrent;
 - (void)rpcChangedTorrent:(Torrent*)torrent;

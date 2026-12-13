@@ -452,6 +452,19 @@ using tr_rpc_func = tr_rpc_callback_status (*)( //
  */
 void tr_sessionSetRPCCallback(tr_session* session, tr_rpc_func func, void* user_data);
 
+// Optional native client extension. The UI schedules work on its main queue
+// and replies asynchronously. Never wait for AppKit on the session thread.
+enum class tr_group_request : uint8_t
+{
+    Manage,
+    ValidateAdd,
+    FinishAdd
+};
+
+using tr_group_reply = std::function<void(std::string result_json, std::string error)>;
+using tr_group_handler = std::function<void(tr_group_request, std::string input, tr_torrent_id_t, tr_group_reply)>;
+void tr_sessionSetGroupHandler(tr_session* session, tr_group_handler handler);
+
 // ---
 
 /** @brief Used by `tr_sessionGetStats()` and `tr_sessionGetCumulativeStats()` */

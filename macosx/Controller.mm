@@ -33,6 +33,7 @@
 #import "InfoWindowController.h"
 #import "PrefsController.h"
 #import "GroupsController.h"
+#import "GroupsRPC.h"
 #import "AboutWindowController.h"
 #import "URLSheetWindowController.h"
 #import "AddWindowController.h"
@@ -776,6 +777,22 @@ void onTorrentCompletenessChanged(tr_torrent* tor, tr_completeness status, bool 
             [torrent startTransfer];
         }
     }
+
+    // Do not accept native changes until transfer history has been restored.
+    __weak Controller* weakController = self;
+    tr_sessionSetGroupHandler(
+        self.fLib,
+        [weakController](tr_group_request operation, std::string input, tr_torrent_id_t torrentId, tr_group_reply reply)
+        {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                Controller* controller = weakController;
+                if (controller && !controller.fQuitting)
+                {
+                    NSData* payload = [NSData dataWithBytes:input.data() length:input.size()];
+                    [controller handleGroups:operation payload:payload torrentId:torrentId reply:reply];
+                }
+            });
+        });
 
     self.fBadger = [[Badger alloc] init];
 
@@ -5515,7 +5532,7 @@ void onTorrentCompletenessChanged(tr_torrent* tor, tr_completeness status, bool 
             switch (type)
             {
             case TR_RPC_TORRENT_ADDED:
-                [self rpcAddTorrentStruct:torrentStruct];
+                [self rpcAddTorrentStruct:torrentStruct manualGroup:nil];
                 break;
 
             case TR_RPC_TORRENT_STARTED:
@@ -5559,7 +5576,87 @@ void onTorrentCompletenessChanged(tr_torrent* tor, tr_completeness status, bool 
     }
 }
 
-- (void)rpcAddTorrentStruct:(struct tr_torrent*)torrentStruct
+- (void)handleGroups:(tr_group_request)operation
+             payload:(NSData*)payload
+           torrentId:(tr_torrent_id_t)torrentId
+               reply:(tr_group_reply const&)reply
+{
+    NSDictionary* params = [NSJSONSerialization JSONObjectWithData:payload options:0 error:nil];
+    if (![params isKindOfClass:NSDictionary.class])
+    {
+        reply({}, "Expected group parameters.");
+        return;
+    }
+    GroupsController* model = GroupsController.groups;
+    if (operation != tr_group_request::Manage)
+    {
+        NSString* error = MacGroups::validateGroup(model, params, true);
+        if (!MacGroups::validDirectory(params[@"download_dir"]))
+        {
+            error = @"Invalid download directory.";
+        }
+        if (operation == tr_group_request::FinishAdd)
+        {
+            auto* handle = tr_torrentFindFromId(self.fLib, torrentId);
+            if (!handle)
+            {
+                reply({}, "Torrent disappeared during add.");
+                return;
+            }
+            // If the user removed or changed a group between validation and
+            // creation, keep the new torrent visible but paused and ungrouped.
+            [self rpcAddTorrentStruct:handle manualGroup:error ? @(-1) : params[@"group"]];
+            if (error)
+            {
+                error = @"Groups changed during add. The torrent was added paused without a group.";
+            }
+            else if (![params[@"paused"] boolValue])
+            {
+                tr_torrentStart(handle);
+            }
+            [self updateTorrentHistory];
+        }
+        reply({}, error ? error.UTF8String : "");
+        return;
+    }
+
+    if (![params[@"action"] isEqual:@"get"])
+    {
+        bool const editingGroups = ![params[@"action"] isEqual:@"assign"];
+        if (editingGroups)
+        {
+            // A native sheet can keep a row number until its completion handler.
+            NSMutableDictionary* state = [NSMutableDictionary dictionary];
+            [NSNotificationCenter.defaultCenter postNotificationName:@"CheckGroupsEditor" object:state];
+            if (state[@"busy"])
+            {
+                reply({}, "Finish editing the group on the Mac first.");
+                return;
+            }
+        }
+        if (NSString* error = MacGroups::change(model, self.fTorrents, params))
+        {
+            reply({}, error.UTF8String);
+            return;
+        }
+        if (editingGroups)
+        {
+            [NSNotificationCenter.defaultCenter postNotificationName:@"GroupsChangedByRPC" object:nil];
+        }
+        [self applyFilter];
+        [self updateUI];
+        [self updateTorrentHistory];
+    }
+    NSData* result = [NSJSONSerialization dataWithJSONObject:MacGroups::snapshot(model, self.fTorrents) options:0 error:nil];
+    if (!result)
+    {
+        reply({}, "Could not read native groups.");
+        return;
+    }
+    reply(std::string(static_cast<char const*>(result.bytes), result.length), {});
+}
+
+- (void)rpcAddTorrentStruct:(struct tr_torrent*)torrentStruct manualGroup:(NSNumber*)manualGroup
 {
     NSString* location = nil;
     if (tr_torrentGetDownloadDir(torrentStruct) != NULL)
@@ -5569,8 +5666,12 @@ void onTorrentCompletenessChanged(tr_torrent* tor, tr_completeness status, bool 
 
     Torrent* torrent = [[Torrent alloc] initWithTorrentStruct:torrentStruct location:location lib:self.fLib];
 
-    //change the location if the group calls for it (this has to wait until after the torrent is created)
-    if ([GroupsController.groups usesCustomDownloadLocationForIndex:torrent.groupValue])
+    if (manualGroup)
+    {
+        [torrent setGroupValue:manualGroup.integerValue determinationType:TorrentDeterminationUserSpecified];
+        [torrent changeDownloadFolderBeforeUsing:location determinationType:TorrentDeterminationUserSpecified];
+    }
+    else if ([GroupsController.groups usesCustomDownloadLocationForIndex:torrent.groupValue])
     {
         location = [GroupsController.groups customDownloadLocationForIndex:torrent.groupValue];
         [torrent changeDownloadFolderBeforeUsing:location determinationType:TorrentDeterminationAutomatic];
@@ -5636,6 +5737,17 @@ void onTorrentCompletenessChanged(tr_torrent* tor, tr_completeness status, bool 
 @end
 
 @implementation Controller (SUUpdaterDelegate)
+
+// A stock Sparkle update would silently remove the native RPC extension.
+- (BOOL)updaterMayCheckForUpdates:(SUUpdater*)updater
+{
+    return NO;
+}
+
+- (BOOL)updaterShouldPromptForPermissionToCheckForUpdates:(SUUpdater*)updater
+{
+    return NO;
+}
 
 - (void)updaterWillRelaunchApplication:(SUUpdater*)updater
 {
